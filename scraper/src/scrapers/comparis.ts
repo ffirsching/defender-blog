@@ -216,6 +216,13 @@ export function listingFromComparisAdData(adData: Record<string, unknown>, fallb
     partnerName: normalizeText(typeof partnerInformation.Name === 'string'
       ? partnerInformation.Name
       : undefined),
+    partnerUrl: normalizeText(typeof partnerInformation.PartnerUrl === 'string'
+      ? partnerInformation.PartnerUrl
+      : typeof partnerInformation.Url === 'string'
+        ? partnerInformation.Url
+        : typeof adData.PartnerUrl === 'string'
+          ? adData.PartnerUrl
+          : undefined),
     make,
     model,
     type,
@@ -270,6 +277,11 @@ export function extractComparisListings(html: string): Listing[] {
         const model = normalizeText(typeof item.Model === 'string' ? item.Model : undefined);
         const type = normalizeText(typeof item.Type === 'string' ? item.Type : undefined);
         const partnerName = normalizeText(typeof item.PartnerName === 'string' ? item.PartnerName : undefined);
+        const partnerUrl = normalizeText(typeof item.PartnerUrl === 'string'
+          ? item.PartnerUrl
+          : typeof item.PartnerURL === 'string'
+            ? item.PartnerURL
+            : undefined);
         const specifications = item.Specifications && typeof item.Specifications === 'object' ? item.Specifications as Record<string, unknown> : {};
 
         let title = type;
@@ -301,6 +313,7 @@ export function extractComparisListings(html: string): Listing[] {
           fuelType,
           location,
           partnerName,
+          partnerUrl,
           make,
           model,
           type,

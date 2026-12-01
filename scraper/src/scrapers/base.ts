@@ -52,9 +52,10 @@ export abstract class BaseScraper {
   protected async waitForPageLoad(): Promise<void> {
     if (!this.page) return;
     try {
-      await this.page.waitForLoadState('networkidle', { timeout: env.timeoutMs });
+      await this.page.waitForLoadState('load', { timeout: env.timeoutMs });
     } catch (error) {
-      console.warn('[scraper] networkidle timed out; capturing diagnostics and continuing');
+      if (!(error instanceof Error) || error.name !== 'TimeoutError') throw error;
+      console.warn('[scraper] page load timed out; capturing diagnostics and continuing');
       await dumpResponseDiagnostics(this.page, this.constructor.name.toLowerCase());
     }
   }

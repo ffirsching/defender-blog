@@ -6,6 +6,7 @@
   "scripts": {
     "dev:scrape": "tsx src/jobs/runScrape.ts",
     "dev:comparis": "tsx src/jobs/runComparisScrape.ts",
+    "dev:comparis:defender": "tsx src/jobs/runComparisScrape.ts \"Land Rover Defender TD4\"",
     "test": "tsx --test tests/**/*.test.ts"
   },
   "dependencies": {

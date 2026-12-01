@@ -91,7 +91,10 @@ test('extracts adData from NEXT_DATA and maps it to a listing', () => {
                 PriceText: "CHF 48'000",
                 MarketPrice: 60200,
               },
-              PartnerInformation: { Name: 'AutoScout24' },
+              PartnerInformation: {
+                Name: 'AutoScout24',
+                PartnerUrl: 'https://www.autoscout24.ch/de/haendler/example',
+              },
               ContactInformation: {
                 AdvertiserInformation: {
                   Name: 'Boris',
@@ -120,6 +123,7 @@ test('extracts adData from NEXT_DATA and maps it to a listing', () => {
   assert.equal(listing?.fuelType, 'Diesel');
   assert.equal(listing?.location, '6900 Lugano');
   assert.equal(listing?.partnerName, 'AutoScout24');
+  assert.equal(listing?.partnerUrl, 'https://www.autoscout24.ch/de/haendler/example');
   assert.equal(listing?.imageUrl, 'https://example.com/defender.jpg');
   assert.deepEqual(listing?.priceHistory, []);
 });

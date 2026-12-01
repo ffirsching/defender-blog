@@ -5,8 +5,16 @@ import fs from "fs/promises";
 import path from "path";
 
 const config = loadConfig();
+const requestedModelName = process.argv[2];
+const models = requestedModelName
+    ? config.models.filter((model) => model.name === requestedModelName)
+    : config.models;
 
-for (const model of config.models) {
+if (requestedModelName && models.length === 0) {
+    throw new Error(`No Comparis model configured with name "${requestedModelName}".`);
+}
+
+for (const model of models) {
 
     console.log(`Scraping ${model.name}`);
 
