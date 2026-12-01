@@ -3,6 +3,7 @@ import { env } from '../config/env.js';
 import type { Listing } from '../models/Listing.js';
 import { normalizeMileage, normalizePrice, normalizeText, normalizeYear } from '../services/normalize.js';
 import { BaseScraper } from './base.js';
+import { performance } from 'node:perf_hooks';
 
 function normalizeTitle(value?: string | null): string | undefined {
   return normalizeText(value)?.replace(/\s+/g, ' ').replace(/\n/g, ' ').trim();
@@ -14,9 +15,13 @@ function parseHorsepower(value?: string | null): number | undefined {
   return match ? Number(match[1]) : undefined;
 }
 
-export function extractComparisMaxPage(html: string): number {
+export function extractComparisMaxPage(html: string): number | undefined {
   const $ = cheerio.load(html);
-  let maxPage = 1;
+  const resultData = extractComparisInitialResultData(html);
+  const totalPages = Number(resultData?.totalPages);
+  if (Number.isInteger(totalPages) && totalPages > 0) return totalPages;
+
+  let maxPage = 0;
 
   $('[data-css-selector]').each((_, element) => {
     const selector = $(element).attr('data-css-selector') ?? '';
@@ -29,28 +34,29 @@ export function extractComparisMaxPage(html: string): number {
 
   $('a[href]').each((_, element) => {
     const href = $(element).attr('href') ?? '';
-    const text = $(element).text().trim();
-
-    const match = href.match(/[?&](?:pagination%5Bpage%5D|page)=(\d+)/);
-    if (match) {
-      const page = Number(match[1]);
-      if (!Number.isNaN(page) && page > maxPage) maxPage = page;
+    let url: URL;
+    try {
+      url = new URL(href, 'https://www.comparis.ch');
+    } catch {
+      return;
     }
 
-    const textPage = Number(text);
-    if (!Number.isNaN(textPage) && textPage > maxPage) {
-      maxPage = textPage;
-    }
+    const paginationIndex = url.searchParams.get('pagination[page]');
+    const pageNumber = url.searchParams.get('page');
+    const page = paginationIndex !== null
+      ? Number(paginationIndex) + 1
+      : Number(pageNumber);
+    if (Number.isInteger(page) && page > maxPage) maxPage = page;
   });
 
-  return maxPage;
+  return maxPage > 0 ? maxPage : undefined;
 }
 
-function buildComparisPageUrl(baseUrl: string, page: number): string {
+export function buildComparisPageUrl(baseUrl: string, pageIndex: number): string {
   const url = new URL(baseUrl);
   url.searchParams.delete('page');
   url.searchParams.delete('pagination[page]');
-  url.searchParams.set('pagination[page]', String(page));
+  url.searchParams.set('pagination[page]', String(pageIndex));
   return url.toString();
 }
 
@@ -59,17 +65,18 @@ function extractComparisInitialResultData(html: string) {
 
   for (const element of $('script').toArray()) {
     const text = $(element).html();
-    if (!text || !text.includes('resultItems')) continue;
+    if (!text || (!text.includes('resultItems') && !text.includes('initialResultData'))) continue;
 
     try {
       const payload = JSON.parse(text);
-      if (payload?.props?.pageProps?.initialResultData) {
+      if (payload?.props?.pageProps?.initialResultData
+        && typeof payload.props.pageProps.initialResultData === 'object') {
         return payload.props.pageProps.initialResultData as Record<string, unknown>;
       }
       if (Array.isArray(payload.resultItems)) {
         return payload as Record<string, unknown>;
       }
-      if (payload?.initialResultData?.resultItems) {
+      if (payload?.initialResultData && typeof payload.initialResultData === 'object') {
         return payload.initialResultData as Record<string, unknown>;
       }
     } catch {
@@ -437,14 +444,22 @@ export class ComparisScraper extends BaseScraper {
   }
 
   async run(): Promise<Listing[]> {
-    await this.init();
+    const runStartedAt = performance.now();
     try {
+      const initStartedAt = performance.now();
+      await this.init();
+      console.log(`[timing] comparis browser init=${(performance.now() - initStartedAt).toFixed(0)}ms`);
+
       const baseUrl = this.targetUrl;
       if (!this.page) throw new Error('Playwright page was not initialized.');
 
+      const firstPageStartedAt = performance.now();
       const firstPageResponse = await this.page.goto(baseUrl, { waitUntil: 'domcontentloaded', timeout: env.timeoutMs });
       console.log(`[scraper] comparis status=${firstPageResponse?.status() ?? 'unknown'} url=${firstPageResponse?.url().substring(0, 50) ?? this.page.url()}`);
       console.log(`[scraper] comparis content-type=${firstPageResponse?.headers()['content-type'] ?? 'unknown'}`);
+      if (!firstPageResponse || firstPageResponse.status() < 200 || firstPageResponse.status() >= 300) {
+        throw new Error(`Comparis search request failed with status ${firstPageResponse?.status() ?? 'unknown'}.`);
+      }
 
       try {
         const consentButton = this.page.locator('button, [role="button"], a').filter({ hasText: "I Accept" }).first();
@@ -462,54 +477,88 @@ export class ComparisScraper extends BaseScraper {
 
       const firstPageHtml = await this.page.content();
       const maxPage = extractComparisMaxPage(firstPageHtml);
-      console.log(`[scraper] comparis detected maxPage=${maxPage}`);
+      if (maxPage === undefined) {
+        throw new Error('Could not determine the Comparis result page count; refusing to save an incomplete crawl.');
+      }
+      console.log(`[scraper] comparis detected totalPages=${maxPage}`);
+      console.log(`[timing] comparis first search page=${(performance.now() - firstPageStartedAt).toFixed(0)}ms`);
 
-      const allListings: Listing[] = [];
       const listingUrls = new Set<string>();
-      for (let page = 1; page <= maxPage; page += 1) {
-        const pageUrl = buildComparisPageUrl(baseUrl, page);
-        console.log(`[scraper] comparis fetching page ${page}/${maxPage}: ${pageUrl}`);
+      const paginationStartedAt = performance.now();
+      const firstPageUrls = extractComparisListingUrls(firstPageHtml);
+      if (firstPageUrls.length === 0) {
+        throw new Error('Comparis search page contained no listing links; refusing to save an incomplete crawl.');
+      }
+      for (const url of firstPageUrls) listingUrls.add(url);
+      console.log(`[timing] comparis search page 1/${maxPage} links=${firstPageUrls.length}`);
 
-        if (page > 1) {
-          const response = await this.page.goto(pageUrl, { waitUntil: 'domcontentloaded', timeout: env.timeoutMs });
-          console.log(`[scraper] comparis status=${response?.status() ?? 'unknown'} url=${response?.url().substring(0, 50) ?? this.page.url()}`);
-          await this.waitForPageLoad();
-          await this.delay();
+      for (let pageIndex = 1; pageIndex < maxPage; pageIndex += 1) {
+        const pageUrl = buildComparisPageUrl(baseUrl, pageIndex);
+        const pageStartedAt = performance.now();
+        console.log(`[scraper] comparis fetching page ${pageIndex + 1}/${maxPage}: ${pageUrl}`);
+
+        const response = await this.page.goto(pageUrl, { waitUntil: 'domcontentloaded', timeout: env.timeoutMs });
+        console.log(`[scraper] comparis status=${response?.status() ?? 'unknown'} url=${response?.url().substring(0, 50) ?? this.page.url()}`);
+        if (!response || response.status() < 200 || response.status() >= 300) {
+          throw new Error(`Comparis results page ${pageIndex + 1} failed with status ${response?.status() ?? 'unknown'}.`);
         }
 
-        const html = page === 1 ? firstPageHtml : await this.page.content();
-        for (const url of extractComparisListingUrls(html)) {
-          listingUrls.add(url);
+        await this.waitForPageLoad();
+        await this.delay();
+
+        const html = await this.page.content();
+        const pageUrls = extractComparisListingUrls(html);
+        const previousCount = listingUrls.size;
+        for (const url of pageUrls) listingUrls.add(url);
+        const newLinkCount = listingUrls.size - previousCount;
+        console.log(`[timing] comparis search page ${pageIndex + 1}/${maxPage} links=${pageUrls.length} new=${newLinkCount} duration=${(performance.now() - pageStartedAt).toFixed(0)}ms`);
+        if (pageUrls.length === 0 || newLinkCount === 0) {
+          throw new Error(`Comparis results page ${pageIndex + 1} produced no new listing links; refusing to save an incomplete crawl.`);
         }
       }
 
       console.log(`[scraper] comparis found ${listingUrls.size} unique listing URLs`);
+      console.log(`[timing] comparis pagination/link collection=${(performance.now() - paginationStartedAt).toFixed(0)}ms`);
 
+      const allListings: Listing[] = [];
+      const detailStartedAt = performance.now();
+      let slowestDetailMs = 0;
+      let slowestDetailUrl = '';
       for (const [index, listingUrl] of Array.from(listingUrls).entries()) {
+        const listingStartedAt = performance.now();
         console.log(`[scraper] comparis fetching listing ${index + 1}/${listingUrls.size}: ${listingUrl}`);
-        try {
-          const response = await this.page.goto(listingUrl, { waitUntil: 'domcontentloaded', timeout: env.timeoutMs });
-          console.log(`[scraper] comparis listing status=${response?.status() ?? 'unknown'} url=${this.page.url()}`);
-          await this.waitForPageLoad();
-          await this.delay();
-
-          const html = await this.page.content();
-          const adData = extractComparisAdData(html);
-          if (!adData) {
-            console.warn(`[scraper] comparis missing __NEXT_DATA__.adData for ${listingUrl}`);
-            continue;
-          }
-
-          const listing = listingFromComparisAdData(adData, listingUrl);
-          if (listing) allListings.push(listing);
-        } catch (error) {
-          console.warn(`[scraper] comparis failed to scrape listing ${listingUrl}`, error);
+        const response = await this.page.goto(listingUrl, { waitUntil: 'domcontentloaded', timeout: env.timeoutMs });
+        console.log(`[scraper] comparis listing status=${response?.status() ?? 'unknown'} url=${this.page.url()}`);
+        if (!response || response.status() < 200 || response.status() >= 300) {
+          throw new Error(`Comparis detail page failed with status ${response?.status() ?? 'unknown'}: ${listingUrl}`);
         }
+
+        await this.waitForPageLoad();
+        await this.delay();
+
+        const html = await this.page.content();
+        const adData = extractComparisAdData(html);
+        if (!adData) throw new Error(`Comparis detail page is missing __NEXT_DATA__.adData: ${listingUrl}`);
+
+        const listing = listingFromComparisAdData(adData, listingUrl);
+        if (!listing) throw new Error(`Could not map Comparis detail data to a listing: ${listingUrl}`);
+        if (!listing.partnerUrl) throw new Error(`Comparis detail data is missing partnerUrl: ${listingUrl}`);
+        allListings.push(listing);
+
+        const listingDuration = performance.now() - listingStartedAt;
+        if (listingDuration > slowestDetailMs) {
+          slowestDetailMs = listingDuration;
+          slowestDetailUrl = listingUrl;
+        }
+        console.log(`[timing] comparis detail ${index + 1}/${listingUrls.size}=${listingDuration.toFixed(0)}ms`);
       }
 
+      const detailDuration = performance.now() - detailStartedAt;
+      console.log(`[timing] comparis detail scraping=${detailDuration.toFixed(0)}ms average=${(detailDuration / allListings.length).toFixed(0)}ms slowest=${slowestDetailMs.toFixed(0)}ms (${slowestDetailUrl})`);
       return allListings;
     } finally {
       await this.close();
+      console.log(`[timing] comparis model=${this.modelName} total=${(performance.now() - runStartedAt).toFixed(0)}ms`);
     }
   }
 }

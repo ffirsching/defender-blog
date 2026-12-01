@@ -1,21 +1,45 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import path from 'node:path';
 import test from 'node:test';
-import { fileURLToPath } from 'node:url';
 import { buildComparisOutputFilename } from '../src/config/comparisTargets.js';
 import {
   extractComparisAdData,
   extractComparisListings,
   extractComparisListingUrls,
   extractComparisMaxPage,
+  buildComparisPageUrl,
   listingFromComparisAdData,
 } from '../src/scrapers/comparis.js';
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const html = readFileSync(path.resolve(__dirname, '..', 'data', 'comparisscraper-page.html'), 'utf8');
-
-test('extracts structured listings from the Comparis snapshot', () => {
+test('extracts structured listings from Comparis result data', () => {
+  const html = `
+    <script id="__NEXT_DATA__" type="application/json">
+      ${JSON.stringify({
+        props: {
+          pageProps: {
+            initialResultData: {
+              totalPages: 7,
+              resultItems: [{
+                AdID: 33801562,
+                Make: 'Ineos',
+                Model: 'Grenadier',
+                Type: 'Grenadier 3.0 Fieldmaster Edition',
+                PartnerName: 'AutoScout24',
+                Price: 59900,
+                Specifications: {
+                  Mileage: "3'900 km",
+                  MatriculationDate: '2025',
+                  Transmission: 'Automat',
+                  Power: '286 PS',
+                  FuelType: 'Benzin',
+                  Location: '5702 (AG)',
+                },
+              }],
+            },
+          },
+        },
+      })}
+    </script>
+  `;
   const listings = extractComparisListings(html);
 
   assert.ok(listings.length > 0, 'expected at least one listing to be extracted');
@@ -34,10 +58,34 @@ test('extracts structured listings from the Comparis snapshot', () => {
   assert.match(listingWithDetails?.url ?? '', /\/carfinder\/marktplatz\/details\/show\//);
 });
 
-test('detects max Comparis pagination page from the snapshot', () => {
+test('detects max Comparis pagination page from result metadata', () => {
+  const html = `
+    <script id="__NEXT_DATA__" type="application/json">
+      ${JSON.stringify({ props: { pageProps: { initialResultData: { totalPages: 7 } } } })}
+    </script>
+  `;
   const maxPage = extractComparisMaxPage(html);
 
   assert.equal(maxPage, 7, 'expected the pagination to contain 7 pages');
+});
+
+test('reads total page count from result metadata and does not mistake unrelated numbers for pages', () => {
+  const searchHtml = `
+    <script id="__NEXT_DATA__" type="application/json">
+      ${JSON.stringify({ props: { pageProps: { initialResultData: { totalPages: 16, resultItems: [] } } } })}
+    </script>
+    <a href="/carfinder/marktplatz/details/show/33801562">33801562</a>
+  `;
+
+  assert.equal(extractComparisMaxPage(searchHtml), 16);
+  assert.equal(extractComparisMaxPage('<a href="/carfinder/marktplatz/details/show/33801562">33801562</a>'), undefined);
+});
+
+test('uses Comparis zero-based page indexes when building pagination URLs', () => {
+  const url = new URL(buildComparisPageUrl('https://www.comparis.ch/carfinder/marktplatz?x=1', 1));
+
+  assert.equal(url.searchParams.get('pagination[page]'), '1');
+  assert.equal(url.searchParams.get('x'), '1');
 });
 
 test('derives a dataset-specific output filename from the configured key', () => {

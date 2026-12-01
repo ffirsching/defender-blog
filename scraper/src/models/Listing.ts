@@ -12,6 +12,7 @@ export interface Listing {
   scrapedAt: string;
   partnerName?: string;
   partnerUrl?: string;
+  active?: boolean;
   make?: string;
   model?: string;
   type?: string;

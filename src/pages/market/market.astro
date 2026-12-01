@@ -243,6 +243,7 @@ const defaultDataset = availableDatasets[0];
     url: string;
     scrapedAt: string;
     priceChf?: number;
+    active?: boolean;
     mileageKm?: number;
     year?: number;
     location?: string;
@@ -871,8 +872,9 @@ const defaultDataset = availableDatasets[0];
     setText("supply-days", `${average} days`);
   }
   function renderDashboard(rawListings: Listing[]) {
-    /* * Keep the same semantics as the original SSR implementation: * listings without a positive asking price are not active listings. */ const listings =
-      rawListings.filter((listing) => listing.priceChf && listing.priceChf > 0);
+    /* * Keep the same semantics as the original SSR implementation: * listings without a positive asking price are not active listings. */     const listings = rawListings.filter(
+      (listing) => listing.active !== false && listing.priceChf && listing.priceChf > 0,
+    );
     setText("stat-active", listings.length);
     setText("supply-active", listings.length);
     renderPriceMetrics(listings);
@@ -1003,7 +1005,8 @@ const defaultDataset = availableDatasets[0];
   window.addEventListener("dashboard-resize", () => {
     if (!currentListings.length) return;
     const listings = currentListings.filter(
-      (listing) => listing.priceChf && listing.priceChf > 0,
+      (listing) =>
+        listing.active !== false && listing.priceChf && listing.priceChf > 0,
     );
     drawYearBoxplot(listings);
     drawPriceMileageScatter(listings);
